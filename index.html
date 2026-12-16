@@ -292,7 +292,7 @@ async function setMode(m) {
     const ok = await startCamera();
     if (!ok) { setMode('view'); return; }
     video.style.display = 'block';
-    setStatus('Наведи камеру на QR-код (ATOM / MAGNET / CRADLE)');
+    setStatus('Камера запущена. Ищу QR-код: ATOM / MAGNET / CRADLE');
   }
 }
 
@@ -392,39 +392,80 @@ const tracks = {};
 let lastScan = 0;
 
 function scanFrame(now) {
-  if (now - lastScan < 90 || video.videoWidth === 0) return;
+  if (now - lastScan < 100) return;
   lastScan = now;
-  const vw = video.videoWidth, vh = video.videoHeight;
-  const k = Math.min(1, 640 / vw);
-  scan.width = Math.round(vw * k); scan.height = Math.round(vh * k);
-  sctx.drawImage(video, 0, 0, scan.width, scan.height);
-  const s = Math.max(W / vw, H / vh), ox = (W - vw * s) / 2, oy = (H - vh * s) / 2;
-  const toScreen = p => ({ x: p.x / k * s + ox, y: p.y / k * s + oy });
 
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const img = sctx.getImageData(0, 0, scan.width, scan.height);
-    const code = jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
-    if (!code) break;
-    const l = code.location, c = [l.topLeftCorner, l.topRightCorner, l.bottomRightCorner, l.bottomLeftCorner];
-    sctx.fillStyle = '#808080'; sctx.beginPath();
-    c.forEach((p, i) => i ? sctx.lineTo(p.x, p.y) : sctx.moveTo(p.x, p.y)); sctx.closePath();
-    sctx.lineWidth = 12; sctx.strokeStyle = '#808080'; sctx.stroke(); sctx.fill();
-
-    const key = code.data.trim().toUpperCase();
-    if (!INFO[key]) continue;
-    const sc = c.map(toScreen);
-    const cx = sc.reduce((a, p) => a + p.x, 0) / 4, cy = sc.reduce((a, p) => a + p.y, 0) / 4;
-    const dx = sc[1].x - sc[0].x, dy = sc[1].y - sc[0].y;
-    const t = tracks[key];
-    const nt = { x: cx, y: cy, size: Math.hypot(dx, dy), angle: Math.atan2(dy, dx), last: now };
-    if (t && now - t.last < 600) {
-      nt.x = t.x + (nt.x - t.x) * 0.5; nt.y = t.y + (nt.y - t.y) * 0.5;
-      nt.size = t.size + (nt.size - t.size) * 0.4;
-      let da = nt.angle - t.angle; da = Math.atan2(Math.sin(da), Math.cos(da)); nt.angle = t.angle + da * 0.5;
-    }
-    tracks[key] = nt;
-    if (current !== key) showInfo(key);
+  if (!video.videoWidth || !video.videoHeight) {
+    setStatus('Камера включена, ожидаю изображение…');
+    return;
   }
+  if (typeof jsQR !== 'function') {
+    setStatus('Не загрузилась библиотека распознавания QR. Проверь подключение к интернету и обнови страницу.');
+    return;
+  }
+
+  const vw = video.videoWidth, vh = video.videoHeight;
+  // Не уменьшаем QR слишком сильно: мелкие коды часто не распознаются.
+  const scale = Math.min(1, 1000 / vw);
+  scan.width = Math.round(vw * scale);
+  scan.height = Math.round(vh * scale);
+  sctx.drawImage(video, 0, 0, scan.width, scan.height);
+
+  const image = sctx.getImageData(0, 0, scan.width, scan.height);
+  const code = jsQR(image.data, image.width, image.height, {
+    inversionAttempts: 'attemptBoth'
+  });
+
+  if (!code) {
+    setStatus('Камера работает. Поднеси QR ближе и держи его ровно в кадре.');
+    return;
+  }
+
+  const key = String(code.data || '').trim().toUpperCase();
+  if (!INFO[key]) {
+    setStatus('QR распознан, но его текст «' + key.slice(0, 70) + '» не соответствует модели. Нужен код: ATOM / MAGNET / CRADLE.');
+    return;
+  }
+
+  const vwScale = Math.max(W / vw, H / vh);
+  const ox = (W - vw * vwScale) / 2;
+  const oy = (H - vh * vwScale) / 2;
+  const toScreen = point => ({
+    x: point.x / scale * vwScale + ox,
+    y: point.y / scale * vwScale + oy
+  });
+
+  const corners = [
+    code.location.topLeftCorner,
+    code.location.topRightCorner,
+    code.location.bottomRightCorner,
+    code.location.bottomLeftCorner
+  ].map(toScreen);
+
+  const cx = corners.reduce((sum, point) => sum + point.x, 0) / 4;
+  const cy = corners.reduce((sum, point) => sum + point.y, 0) / 4;
+  const dx = corners[1].x - corners[0].x;
+  const dy = corners[1].y - corners[0].y;
+
+  const old = tracks[key];
+  const next = {
+    x: cx, y: cy,
+    size: Math.hypot(dx, dy),
+    angle: Math.atan2(dy, dx),
+    last: now
+  };
+
+  if (old && now - old.last < 600) {
+    next.x = old.x + (next.x - old.x) * 0.55;
+    next.y = old.y + (next.y - old.y) * 0.55;
+    next.size = old.size + (next.size - old.size) * 0.45;
+    let angleDiff = next.angle - old.angle;
+    angleDiff = Math.atan2(Math.sin(angleDiff), Math.cos(angleDiff));
+    next.angle = old.angle + angleDiff * 0.5;
+  }
+
+  tracks[key] = next;
+  if (current !== key) showInfo(key);
 }
 
 /* ============ 5. Главный цикл ============ */
@@ -455,7 +496,7 @@ function loop(now) {
         models[k].rotation.y = idleYaw(k, t);
       } else w.visible = false;
     });
-    setStatus(any ? '' : 'Наведи камеру на QR-код (ATOM / MAGNET / CRADLE)');
+    if (any) setStatus('');
     renderer.render(scene, camAR);
     updateLabels(camAR);
   } else {
