@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhysAR — физика в дополненной реальности</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; font-family: system-ui, sans-serif; color: #fff; background: radial-gradient(circle at 50% 30%, #2a2f55, #0b0d1c); }
+  #video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  .bar { position: fixed; top: 0; left: 0; right: 0; display: flex; gap: 8px; padding: 10px; flex-wrap: wrap; background: rgba(0,0,0,.45); backdrop-filter: blur(6px); z-index: 5; }
+  button { border: 0; border-radius: 10px; padding: 9px 14px; font-size: 14px; background: #3a3f78; color: #fff; cursor: pointer; }
+  button.active { background: #ff8a3d; }
+  button:hover { filter: brightness(1.15); }
+  #objBtns { display: none; gap: 8px; }
+  #status { position: fixed; top: 62px; left: 10px; right: 10px; text-align: center; font-size: 14px; z-index: 4; text-shadow: 0 1px 4px #000; pointer-events: none; }
+  #info { position: fixed; left: 10px; right: 10px; bottom: 10px; max-height: 45vh; overflow: auto; padding: 14px; border-radius: 14px; background: rgba(0,0,0,.65); backdrop-filter: blur(6px); z-index: 6; display: none; max-width: 560px; margin: 0 auto; }
+  #info.open { display: block; }
+  #info h2 { font-size: 18px; margin-bottom: 6px; padding-right: 40px; }
+  #info p { font-size: 14px; line-height: 1.4; margin-bottom: 8px; opacity: .9; }
+  #formula { font-family: monospace; font-size: 15px; background: rgba(255,255,255,.1); padding: 6px 10px; border-radius: 8px; margin-bottom: 8px; display: inline-block; }
+  #parts { display: flex; flex-wrap: wrap; gap: 6px; }
+  #parts button { font-size: 13px; padding: 6px 10px; background: #50559a; }
+  #partDesc { font-size: 13px; margin-top: 8px; color: #ffd36b; min-height: 18px; }
+  #infoClose { position: absolute; top: 8px; right: 8px; padding: 3px 9px; }
+  #labels { position: fixed; inset: 0; pointer-events: none; z-index: 3; overflow: hidden; }
+  #lines { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+  .label { position: absolute; left: 0; top: 0; padding: 3px 8px; font-size: 12px; border-radius: 8px; background: rgba(0,0,0,.65); border: 1px solid #ffd36b; white-space: nowrap; pointer-events: auto; cursor: pointer; display: none; }
+  .label:hover { background: #ffd36b; color: #000; }
+  #modal { position: fixed; inset: 0; background: rgba(0,0,0,.85); z-index: 10; display: none; overflow: auto; padding: 20px; }
+  #modal .grid { display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; margin-top: 16px; }
+  #modal .card { background: #fff; color: #000; padding: 14px; border-radius: 12px; text-align: center; font-weight: 600; }
+  #modal .card div.qr { margin: 0 auto 8px; width: 200px; height: 200px; background: #fff; }
+</style>
+</head>
+<body>
+<video id="video" playsinline muted></video>
+<canvas id="gl"></canvas>
+<svg id="lines"></svg>
+<div id="labels"></div>
+
+<div class="bar">
+  <button id="btnAR">📷 AR по QR</button>
+  <button id="btnView" class="active">⚛ Без QR (3D)</button>
+  <span id="objBtns"></span>
+  <button id="btnLabels" class="active">🏷 Подписи</button>
+  <button id="btnInfo">ℹ Описание</button>
+  <button id="btnQR">QR-коды</button>
+</div>
+<div id="status"></div>
+
+<div id="info">
+  <button id="infoClose">✕</button>
+  <h2 id="infoTitle"></h2>
+  <p id="infoText"></p>
+  <div id="formula"></div>
+  <div id="parts"></div>
+  <div id="partDesc"></div>
+</div>
+
+<div id="modal">
+  <button id="closeQR">✕ Закрыть</button>
+  <p style="margin-top:12px">Распечатай или выведи на второй экран. Наведи камеру — появится 3D-объект.</p>
+  <div class="grid" id="qrGrid"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js"></script>
+
+<script>
+/* ============ 1. Данные: что зашито в QR-кодах ============ */
+// Текст внутри QR-кода должен совпадать с ключом: ATOM, MAGNET, CRADLE
+const INFO = {
+  ATOM:   { short: 'Атом', title: 'Атом углерода (модель Резерфорда–Бора)',
+            text: 'В центре — положительно заряженное ядро из протонов и нейтронов. Вокруг ядра по орбитам движутся электроны.',
+            formula: 'Z = 6 (протоны), A = 12 (p + n)' },
+  MAGNET: { short: 'Магнит', title: 'Полосовой магнит и его поле',
+            text: 'Магнит создаёт магнитное поле. Силовые линии выходят из северного полюса, входят в южный и замкнуты.',
+            formula: 'Линии поля: N → S снаружи магнита' },
+  CRADLE: { short: 'Маятник Ньютона', title: 'Маятник Ньютона',
+            text: 'Отклонённый шар передаёт импульс цепочке шаров, и отскакивает крайний шар с другой стороны. Это показывает законы сохранения импульса и энергии.',
+            formula: 'p = m·v      E = m·v² / 2' }
+};
+const KEYS = Object.keys(INFO);
+
+/* ============ 2. Three.js: сцена ============ */
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+const dl = new THREE.DirectionalLight(0xffffff, 0.9); dl.position.set(3, 5, 6); scene.add(dl);
+
+let W = innerWidth, H = innerHeight;
+const camView = new THREE.PerspectiveCamera(45, W / H, 0.1, 100); camView.position.z = 4.5;
+const camAR = new THREE.OrthographicCamera(-W/2, W/2, H/2, -H/2, -2000, 2000);
+camAR.position.z = 500;
+
+function mat(color, opts = {}) {
+  return new THREE.MeshStandardMaterial(Object.assign({ color, roughness: 0.45, metalness: 0.2 }, opts));
+}
+const parts = {};      // parts[KEY] = [{name, desc, meshes, i, p}]
+const updaters = {};   // updaters[KEY](t) — анимация
+function part(key, name, desc, meshes, opt = {}) {
+  (parts[key] = parts[key] || []).push({ name, desc, meshes, i: opt.i || 0, p: opt.p || null });
+}
+
+/* --- Атом --- */
+function buildAtom() {
+  const g = new THREE.Group();
+  const prot = [], neut = [];
+  const N = 12;
+  for (let i = 0; i < N; i++) {
+    const y = 1 - 2 * (i + 0.5) / N, r = Math.sqrt(1 - y * y), ph = i * 2.399963;
+    const isP = i % 2 === 0;
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.1, 20, 16), mat(isP ? 0xe53935 : 0x9e9e9e));
+    m.position.set(Math.cos(ph) * r, y, Math.sin(ph) * r).multiplyScalar(0.17);
+    g.add(m); (isP ? prot : neut).push(m);
+  }
+  part('ATOM', 'Протоны (+)', 'Положительный заряд. Число протонов Z определяет элемент: у углерода Z = 6.', prot);
+  part('ATOM', 'Нейтроны', 'Нет заряда. Вместе с протонами образуют ядро; ядерные силы удерживают его от распада.', neut, { i: 1 });
+
+  const orbitsDef = [
+    { r: 0.62, tiltX: 0.9, tiltY: 0.0, n: 2, speed: 2.4 },
+    { r: 1.0, tiltX: -0.6, tiltY: 0.9, n: 4, speed: 1.4 }
+  ];
+  const rings = [], electrons = [], motion = [];
+  orbitsDef.forEach(o => {
+    const og = new THREE.Group(); og.rotation.set(o.tiltX, o.tiltY, 0);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(o.r, 0.007, 6, 80), mat(0xb0bec5, { transparent: true, opacity: 0.6 }));
+    og.add(ring); rings.push(ring);
+    for (let k = 0; k < o.n; k++) {
+      const e = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 12), mat(0x29b6f6, { emissive: 0x0d47a1 }));
+      og.add(e); electrons.push(e);
+      motion.push({ m: e, r: o.r, speed: o.speed, off: (k / o.n) * Math.PI * 2 });
+    }
+    g.add(og);
+  });
+  part('ATOM', 'Электроны (−)', 'Отрицательный заряд, движутся вокруг ядра. В нейтральном атоме углерода их 6.', electrons);
+  part('ATOM', 'Орбиты', 'Разрешённые уровни энергии. При переходе электрона между уровнями излучается или поглощается фотон.', rings);
+  updaters.ATOM = t => motion.forEach(o => {
+    const a = t * o.speed + o.off; o.m.position.set(Math.cos(a) * o.r, Math.sin(a) * o.r, 0);
+  });
+  return g;
+}
+
+/* --- Магнит --- */
+function buildMagnet() {
+  const g = new THREE.Group();
+  const north = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.36, 0.36), mat(0xe53935));
+  const south = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.36, 0.36), mat(0x1e88e5));
+  north.position.x = 0.4; south.position.x = -0.4;
+  g.add(north, south);
+  part('MAGNET', 'Северный полюс (N)', 'Здесь силовые линии выходят из магнита.', [north]);
+  part('MAGNET', 'Южный полюс (S)', 'Здесь силовые линии входят в магнит.', [south]);
+
+  const tubes = [], arrows = [], flow = [];
+  const bs = [0.4, 0.75, 1.1];
+  for (let k = 0; k < 6; k++) {
+    const lg = new THREE.Group(); lg.rotation.x = (k / 6) * Math.PI * 2;
+    bs.forEach(b => {
+      const a = 0.8 + 0.3 * b, pts = [new THREE.Vector3(0.8, 0, 0)];
+      for (let j = 0; j <= 16; j++) {
+        const u = 0.15 + (Math.PI - 0.3) * (j / 16);
+        pts.push(new THREE.Vector3(a * Math.cos(u), b * Math.sin(u), 0));
+      }
+      pts.push(new THREE.Vector3(-0.8, 0, 0));
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 48, 0.011, 6, false), mat(0xfff59d, { emissive: 0x555500 }));
+      lg.add(tube); tubes.push(tube);
+      const arr = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.12, 10), mat(0xffa726));
+      arr.position.set(0, b, 0); arr.rotation.z = Math.PI / 2; // указывает от N к S
+      lg.add(arr); arrows.push(arr);
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 8), mat(0xffffff, { emissive: 0xffffff }));
+      lg.add(dot); flow.push({ m: dot, curve, off: Math.random() });
+    });
+    g.add(lg);
+  }
+  part('MAGNET', 'Силовые линии', 'Показывают направление и «густоту» поля: чем гуще линии, тем поле сильнее. Они замкнуты.', tubes, { i: 2, p: new THREE.Vector3(0, 1.1, 0) });
+  part('MAGNET', 'Направление поля', 'Стрелки указывают от N к S — так направлена сила на северный полюс пробного магнита.', arrows, { i: 4 });
+  updaters.MAGNET = t => flow.forEach(f => f.m.position.copy(f.curve.getPoint((t * 0.2 + f.off) % 1)));
+  g.scale.setScalar(0.85);
+  return g;
+}
+
+/* --- Маятник Ньютона --- */
+function buildCradle() {
+  const g = new THREE.Group();
+  const frameMat = mat(0x90a4ae, { metalness: 0.5 });
+  const top = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.9, 12), frameMat);
+  top.rotation.z = Math.PI / 2; top.position.y = 0.8;
+  const post1 = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.4, 12), frameMat); post1.position.set(-0.95, 0.1, 0);
+  const post2 = post1.clone(); post2.position.x = 0.95;
+  const base = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.08, 0.6), mat(0x5d4037));
+  base.position.y = -0.62;
+  g.add(top, post1, post2, base);
+  part('CRADLE', 'Рама', 'Жёсткая опора, на которой подвешены шары.', [top, post1, post2, base]);
+
+  const L = 1.0, R = 0.15, pivotY = 0.8;
+  const balls = [], strings = [];
+  for (let i = 0; i < 5; i++) {
+    const b = new THREE.Mesh(new THREE.SphereGeometry(R, 32, 24), mat(0xcfd8dc, { metalness: 0.9, roughness: 0.15 }));
+    const s = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, L, 6), mat(0xffffff));
+    g.add(b, s); balls.push(b); strings.push(s);
+  }
+  part('CRADLE', 'Стальные шары', 'Почти упругие: при ударе энергия почти не теряется и передаётся дальше по цепочке.', balls, { i: 2 });
+  part('CRADLE', 'Нити подвеса', 'Заставляют шары двигаться по дуге окружности как маятники.', strings, { i: 4 });
+
+  const A = 0.7, w = 2.6;
+  updaters.CRADLE = t => {
+    const s = Math.sin(w * t);
+    for (let i = 0; i < 5; i++) {
+      let th = 0;
+      if (i === 0) th = -A * Math.max(0, s);
+      if (i === 4) th = A * Math.max(0, -s);
+      const px = (i - 2) * 0.3;
+      const dx = Math.sin(th), dy = -Math.cos(th);
+      balls[i].position.set(px + L * dx, pivotY + L * dy, 0);
+      strings[i].position.set(px + L * dx / 2, pivotY + L * dy / 2, 0);
+      strings[i].rotation.z = th;
+    }
+  };
+  g.position.y = -0.1;
+  const outer = new THREE.Group(); outer.add(g);
+  return outer;
+}
+
+const builders = { ATOM: buildAtom, MAGNET: buildMagnet, CRADLE: buildCradle };
+const wrappers = {}, models = {};
+KEYS.forEach(k => {
+  const w = new THREE.Group(), m = builders[k]();
+  const tilt = new THREE.Group(); tilt.rotation.x = 0.35; tilt.add(m);
+  w.add(tilt); w.visible = false; scene.add(w);
+  wrappers[k] = w; models[k] = m;
+  if (updaters[k]) updaters[k](0);
+});
+
+/* ============ 3. Интерфейс ============ */
+const $ = id => document.getElementById(id);
+const video = $('video'), statusEl = $('status');
+let mode = 'view', current = 'ATOM', camStarted = false;
+function setStatus(t) { statusEl.textContent = t || ''; }
+
+function highlight(key, idx) {
+  parts[key].forEach((p, i) => p.meshes.forEach(m => {
+    if (m.material.emissive && !m.userData.baseEm) m.userData.baseEm = m.material.emissive.getHex();
+    if (m.material.emissive) m.material.emissive.setHex(i === idx ? 0x777700 : (m.userData.baseEm || 0));
+  }));
+}
+
+function showInfo(key) {
+  current = key;
+  $('infoTitle').textContent = INFO[key].title;
+  $('infoText').textContent = INFO[key].text;
+  $('formula').textContent = INFO[key].formula;
+  $('partDesc').textContent = 'Нажми на часть, чтобы подсветить её 👇';
+  const box = $('parts'); box.innerHTML = '';
+  parts[key].forEach((p, i) => {
+    const b = document.createElement('button');
+    b.textContent = p.name;
+    b.onclick = () => { highlight(key, i); $('partDesc').textContent = p.name + ': ' + p.desc; };
+    box.appendChild(b);
+  });
+  highlight(key, -1);
+  document.querySelectorAll('#objBtns button').forEach(b => b.classList.toggle('active', b.dataset.k === key));
+}
+
+KEYS.forEach(k => {
+  const b = document.createElement('button');
+  b.textContent = INFO[k].short; b.dataset.k = k;
+  b.onclick = () => setViewObject(k);
+  $('objBtns').appendChild(b);
+});
+
+function setViewObject(k) {
+  showInfo(k);
+  KEYS.forEach(x => wrappers[x].visible = (mode === 'view' && x === k));
+  if (mode === 'view') { wrappers[k].position.set(0, 0, 0); wrappers[k].scale.setScalar(1); wrappers[k].rotation.z = 0; }
+}
+
+async function setMode(m) {
+  mode = m;
+  $('btnAR').classList.toggle('active', m === 'ar');
+  $('btnView').classList.toggle('active', m === 'view');
+  $('objBtns').style.display = m === 'view' ? 'inline-flex' : 'none';
+  if (m === 'view') {
+    video.style.display = 'none'; setStatus('');
+    setViewObject(current);
+  } else {
+    KEYS.forEach(x => wrappers[x].visible = false);
+    const ok = await startCamera();
+    if (!ok) { setMode('view'); return; }
+    video.style.display = 'block';
+    setStatus('Наведи камеру на QR-код (ATOM / MAGNET / CRADLE)');
+  }
+}
+
+async function startCamera() {
+  if (camStarted) return true;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    video.srcObject = stream; await video.play(); camStarted = true; return true;
+  } catch (e) {
+    setStatus('Камера недоступна (' + (e.name || 'ошибка') + '). Включён режим без QR. Для камеры нужен HTTPS или localhost.');
+    return false;
+  }
+}
+
+$('btnInfo').onclick = () => $('info').classList.toggle('open');
+$('infoClose').onclick = () => $('info').classList.remove('open');
+let labelsOn = true;
+$('btnLabels').onclick = () => { labelsOn = !labelsOn; $('btnLabels').classList.toggle('active', labelsOn); };
+
+/* Подписи частей поверх объекта */
+const svgNS = 'http://www.w3.org/2000/svg';
+KEYS.forEach(k => parts[k].forEach((p, idx) => {
+  p.el = document.createElement('div'); p.el.className = 'label'; p.el.textContent = p.name;
+  p.el.onclick = () => {
+    if (current !== k) showInfo(k);
+    highlight(k, idx);
+    $('partDesc').textContent = p.name + ': ' + p.desc;
+    $('info').classList.add('open');
+  };
+  $('labels').appendChild(p.el);
+  p.line = document.createElementNS(svgNS, 'line');
+  p.line.setAttribute('stroke', '#ffd36b'); p.line.setAttribute('stroke-width', '1.5');
+  p.line.style.display = 'none';
+  $('lines').appendChild(p.line);
+}));
+
+const _v = new THREE.Vector3();
+function toScreen3(v, cam) { _v.copy(v).project(cam); return { x: (_v.x * 0.5 + 0.5) * W, y: (-_v.y * 0.5 + 0.5) * H }; }
+function updateLabels(cam) {
+  KEYS.forEach(k => {
+    const w = wrappers[k], show = labelsOn && w.visible;
+    if (!show) { parts[k].forEach(p => { p.el.style.display = 'none'; p.line.style.display = 'none'; }); return; }
+    const c = toScreen3(w.getWorldPosition(new THREE.Vector3()), cam);
+    parts[k].forEach((p, idx) => {
+      const m = p.meshes[Math.min(p.i, p.meshes.length - 1)];
+      const wp = p.p ? m.localToWorld(p.p.clone()) : m.getWorldPosition(new THREE.Vector3());
+      const s = toScreen3(wp, cam);
+      let dx = s.x - c.x, dy = s.y - c.y, len = Math.hypot(dx, dy);
+      if (len < 10) { const a = idx * 2.4 + 0.5; dx = Math.cos(a); dy = Math.sin(a); len = 1; }
+      dx /= len; dy /= len;
+      const R = mode === 'view' ? 70 : 55;
+      const lx = s.x + dx * R, ly = s.y + dy * R;
+      p.el.style.display = 'block';
+      p.el.style.transform = `translate(${lx}px, ${ly}px) translate(-50%, -50%)`;
+      p.line.style.display = 'block';
+      p.line.setAttribute('x1', s.x); p.line.setAttribute('y1', s.y);
+      p.line.setAttribute('x2', lx); p.line.setAttribute('y2', ly);
+    });
+  });
+}
+
+$('btnAR').onclick = () => setMode('ar');
+$('btnView').onclick = () => setMode('view');
+
+const QR_IMAGES = {"ATOM": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQgAAAEIAQAAAACLjVdSAAABT0lEQVR4nO2Yyw7CUAhEZ0z//5fHBXAfiaYrKYarCy05iynhTeHm87oDDnGIQzQlLgCg/RchioCGJU1HFeICYO8dPoBALZYqSjP9AQKKAFktaTqqENf6QFmubD24itIHCBEkIH4lcnQ8SHh8RERERZ2WMkoz/eEBQfl3Ftc6SnMIrrWC0VZWYxWliQRBgqRAMuYPqyXFlCYRVjFkgeHZElW1ltIkQiIICRAkChxJU0xpBiEQkCxV3A0CpWQdBYg5j9lAyjGksm98WJZo2eu8oKbreJxY9hfzhmhlleGeKkoz+60AUPJp3X7Rsr+MdVaEFRDN2wf73T8+zKccfunaX0ZEKB588+8XH/t9bJ6F3JCmowqx38cifaycdryPbYSvMTa3q+X99ANB2D7jwVJY6Q+I7T4mH0ltm2lcT8d9zGOi7z1omz8e1HGIQxzi/4g3dux3JSV/+MYAAAAASUVORK5CYII=", "MAGNET": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQgAAAEIAQAAAACLjVdSAAABV0lEQVR4nO2YsY7DMAxDH4v8/y/zBll2c0unqCrsDEFjcGAJmaIk8+F5fQIcxEEcxKaIC0Dx2zIKP8mTMh5dEBcQ/xthZBnkPCnj0QUReqChCSDrdtKFaake8QjjvCu1PLogrn/fAnxTpAvTUj1mKrMIT50nXZhW6pEFYRnLer80XZgW6rEyu0dtvKX4Lkwr84dnWwGt8KH98scLGD3FRli2b5msFdPHESOfhmV4VIetcXPKeLRCGFmYmUDiI16tmD6OGP4hIEpEUx7tOL8EYgwtIrxEli3vmNdznk37WJMd7FsfINlCYajRabb00+wv44WslU139dNsJrEBSXlKeXRB3PZjYaYwzbWORy+EI5Su2SUqZvf9mEIDKxpvJY+WiKgMySOkfotHG4TJsQ7nBNOT6cOInGnTULV6TDOmDyNu+zHhsQax5C39NKf6b/M4iIM4iN9D/AFwg4cZxggvuAAAAABJRU5ErkJggg==", "CRADLE": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQgAAAEIAQAAAACLjVdSAAABWUlEQVR4nO2YMY7EMAwDh4f8/8u8QpKTFIetVtHB2RSbGFMQhCxTlvnw+/kEvMRLvMSmxAGgeLdwfLpW2nRMIQ6A0wYBWGulTccUIvwgHJBlCFPKkzFKHyAsI7D/JHp0zCEEqnbypI7HiNwvUREywuHHqpEpSjv9WBUhK7rIWSNTlPYQuuf1LI/r4hSljUS0DAkZCfvaSEYpbSKicRhnuUSZxMcspU2ElE1EOGKqatMMU9pFWEYqI7JAHtAxgTBxsuB4jeS+cX3YTlfKE9YhPEvpt4mab21ki9uRu+F+qfyhPFpy1s+Bf795X6sOoNK6Vzjdz48Dzjiq+nMYteF+ud2PYWSjDGidOqYQ9/sxlG3V1Jw7RmnrvK9LCKlxplXHTMIyjjjiuiebqbSFiAlGxJO3yyOVfpuwDVgWxhHdteN98u1+TKuLeg28Y5T25tOndbzES7zE/yN+AZpKdSmucG94AAAAAElFTkSuQmCC"};
+
+/* Генерация QR-кодов для печати */
+$('btnQR').onclick = () => {
+  const grid = $('qrGrid');
+  if (!grid.children.length) KEYS.forEach(k => {
+    const card = document.createElement('div'); card.className = 'card';
+    const q = document.createElement('div'); q.className = 'qr';
+    const img = document.createElement('img');
+    img.src = QR_IMAGES[k];
+    img.alt = 'QR-код ' + k;
+    img.width = 200; img.height = 200;
+    img.style.cssText = 'display:block;width:200px;height:200px;image-rendering:pixelated;background:#fff;';
+    q.appendChild(img);
+    card.appendChild(q);
+    card.appendChild(document.createTextNode(k + ' — ' + INFO[k].short));
+    grid.appendChild(card);
+  });
+  $('modal').style.display = 'block';
+};
+$('closeQR').onclick = () => $('modal').style.display = 'none';
+
+/* Управление в 3D-режиме: вращение и зум */
+let dragging = false, lx = 0, ly = 0, userRot = { x: 0, y: 0 }, autoSpin = true;
+canvas.addEventListener('pointerdown', e => { if (mode !== 'view') return; dragging = true; autoSpin = false; lx = e.clientX; ly = e.clientY; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', e => { if (!dragging) return; userRot.y += (e.clientX - lx) * 0.01; userRot.x += (e.clientY - ly) * 0.01; lx = e.clientX; ly = e.clientY; });
+canvas.addEventListener('pointerup', () => dragging = false);
+canvas.addEventListener('wheel', e => { camView.position.z = Math.min(9, Math.max(2, camView.position.z + e.deltaY * 0.005)); });
+
+/* ============ 4. Распознавание QR ============ */
+const scan = document.createElement('canvas'), sctx = scan.getContext('2d', { willReadFrequently: true });
+const tracks = {};
+let lastScan = 0;
+
+function scanFrame(now) {
+  if (now - lastScan < 90 || video.videoWidth === 0) return;
+  lastScan = now;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const k = Math.min(1, 640 / vw);
+  scan.width = Math.round(vw * k); scan.height = Math.round(vh * k);
+  sctx.drawImage(video, 0, 0, scan.width, scan.height);
+  const s = Math.max(W / vw, H / vh), ox = (W - vw * s) / 2, oy = (H - vh * s) / 2;
+  const toScreen = p => ({ x: p.x / k * s + ox, y: p.y / k * s + oy });
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const img = sctx.getImageData(0, 0, scan.width, scan.height);
+    const code = jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
+    if (!code) break;
+    const l = code.location, c = [l.topLeftCorner, l.topRightCorner, l.bottomRightCorner, l.bottomLeftCorner];
+    sctx.fillStyle = '#808080'; sctx.beginPath();
+    c.forEach((p, i) => i ? sctx.lineTo(p.x, p.y) : sctx.moveTo(p.x, p.y)); sctx.closePath();
+    sctx.lineWidth = 12; sctx.strokeStyle = '#808080'; sctx.stroke(); sctx.fill();
+
+    const key = code.data.trim().toUpperCase();
+    if (!INFO[key]) continue;
+    const sc = c.map(toScreen);
+    const cx = sc.reduce((a, p) => a + p.x, 0) / 4, cy = sc.reduce((a, p) => a + p.y, 0) / 4;
+    const dx = sc[1].x - sc[0].x, dy = sc[1].y - sc[0].y;
+    const t = tracks[key];
+    const nt = { x: cx, y: cy, size: Math.hypot(dx, dy), angle: Math.atan2(dy, dx), last: now };
+    if (t && now - t.last < 600) {
+      nt.x = t.x + (nt.x - t.x) * 0.5; nt.y = t.y + (nt.y - t.y) * 0.5;
+      nt.size = t.size + (nt.size - t.size) * 0.4;
+      let da = nt.angle - t.angle; da = Math.atan2(Math.sin(da), Math.cos(da)); nt.angle = t.angle + da * 0.5;
+    }
+    tracks[key] = nt;
+    if (current !== key) showInfo(key);
+  }
+}
+
+/* ============ 5. Главный цикл ============ */
+function resize() {
+  W = innerWidth; H = innerHeight;
+  renderer.setSize(W, H, false);
+  camView.aspect = W / H; camView.updateProjectionMatrix();
+  camAR.left = -W / 2; camAR.right = W / 2; camAR.top = H / 2; camAR.bottom = -H / 2; camAR.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+function idleYaw(k, t) { return k === 'CRADLE' ? Math.sin(t * 0.6) * 0.5 : t * 1.0; }
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const t = now / 1000;
+  KEYS.forEach(k => { if (wrappers[k].visible && updaters[k]) updaters[k](t); });
+  if (mode === 'ar') {
+    scanFrame(now);
+    let any = false;
+    KEYS.forEach(k => {
+      const tr = tracks[k], w = wrappers[k];
+      if (tr && now - tr.last < 500) {
+        any = true; w.visible = true;
+        w.position.set(tr.x - W / 2, H / 2 - tr.y, 0);
+        w.scale.setScalar(tr.size * 0.6);
+        w.rotation.z = -tr.angle;
+        models[k].rotation.y = idleYaw(k, t);
+      } else w.visible = false;
+    });
+    setStatus(any ? '' : 'Наведи камеру на QR-код (ATOM / MAGNET / CRADLE)');
+    renderer.render(scene, camAR);
+    updateLabels(camAR);
+  } else {
+    const m = models[current];
+    if (autoSpin) m.rotation.y = idleYaw(current, t); else { m.rotation.y = userRot.y; m.rotation.x = userRot.x; }
+    renderer.render(scene, camView);
+    updateLabels(camView);
+  }
+}
+setViewObject('ATOM');
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
